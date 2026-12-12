@@ -1,0 +1,1509 @@
+---
+title: "Customer Revenue and Experience Dashboard"
+format:
+  dashboard:
+    theme:
+      - yeti
+      - custom.scss
+    scrolling: false
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+
+library(tidyverse)
+library(readxl)
+library(janitor)
+library(scales)
+library(plotly)
+library(RColorBrewer)
+library(htmltools)
+library(DT)
+library(lubridate)
+library(GGally)
+library(crosstalk)
+```
+
+```{r}
+#| label: load-and-prepare-data
+
+dataset <- read_excel("dataset1.xlsx")
+dataset <- clean_names(dataset)
+
+dataset <- dataset %>%
+  mutate(
+    visit_date = as.Date(visit_date),
+    ticket_revenue = ticket_price * num_tickets,
+    merchandise_revenue = merchandise_spend,
+    drink_revenue = drink_spend
+  )
+
+if (!"total_revenue" %in% names(dataset)) {
+  dataset <- dataset %>%
+    mutate(total_revenue = ticket_revenue + merchandise_revenue + drink_revenue)
+}
+
+dataset <- dataset %>%
+  mutate(
+    total_spending = total_revenue,
+    TotalRevenue = total_revenue,
+    repeat_visit = case_when(
+      as.character(repeat_visit) == "1" ~ "Yes",
+      as.character(repeat_visit) == "0" ~ "No",
+      str_to_lower(as.character(repeat_visit)) == "yes" ~ "Yes",
+      str_to_lower(as.character(repeat_visit)) == "no" ~ "No",
+      TRUE ~ as.character(repeat_visit)
+    ),
+    age_category = case_when(
+      "age_category" %in% names(dataset) ~ as.character(age_category),
+      age >= 18 & age <= 29 ~ "Young Adult",
+      age >= 30 & age <= 39 ~ "Adult",
+      age >= 40 & age <= 59 ~ "Middle-Aged Adult",
+      age >= 60 ~ "Senior Adult",
+      TRUE ~ "Unknown"
+    ),
+    age_group = factor(
+      age_category,
+      levels = c("Young Adult", "Adult", "Middle-Aged Adult", "Senior Adult")
+    ),
+    age_category = factor(
+      age_category,
+      levels = c("Young Adult", "Adult", "Middle-Aged Adult", "Senior Adult")
+    ),
+    Month = month(visit_date, label = TRUE, abbr = FALSE),
+    Month = as.character(Month)
+  )
+
+repeat_colours <- c("No" = "#1B9E77", "Yes" = "#D95F02")
+
+total_revenue_value <- sum(dataset$total_revenue, na.rm = TRUE)
+repeat_visit_rate <- mean(dataset$repeat_visit == "Yes", na.rm = TRUE)
+average_satisfaction <- mean(dataset$satisfaction_score, na.rm = TRUE)
+average_spend <- mean(dataset$total_revenue, na.rm = TRUE)
+total_customers <- n_distinct(dataset$customer_id)
+```
+
+
+# Overview
+
+## Row
+
+```{r}
+#| title: "Total Revenue"
+#| content: valuebox
+#| icon: cash-stack
+#| color: success
+
+dollar(total_revenue_value)
+```
+
+```{r}
+#| title: "Repeat Visit Rate"
+#| content: valuebox
+#| icon: arrow-repeat
+#| color: info
+
+percent(repeat_visit_rate, accuracy = 0.1)
+```
+
+```{r}
+#| title: "Average Satisfaction"
+#| content: valuebox
+#| icon: emoji-smile
+#| color: warning
+
+round(average_satisfaction, 2)
+```
+
+```{r}
+#| title: "Average Spending"
+#| content: valuebox
+#| icon: wallet2
+#| color: primary
+
+dollar(average_spend)
+```
+
+## Row {height=560}
+
+### Seating Region Mix
+
+```{r}
+#| label: overview-seating-region
+#| fig-height: 5
+
+seating_summary <- dataset %>%
+  count(seating_region) %>%
+  mutate(
+    percentage = n / sum(n)
+  )
+
+overview1<-plot_ly(
+  seating_summary,
+  labels = ~seating_region,
+  values = ~n,
+  type = "pie",
+  hole = 0.55,
+  textinfo = "label+percent",
+  hoverinfo = "text",
+  text = ~paste(
+    "Seating Region:", seating_region,
+    "<br>Customers:", n,
+    "<br>Share:", percent(percentage, accuracy = 0.1)
+  ),
+  marker = list(
+    colors = brewer.pal(4, "Dark2"),
+    line = list(color = "white", width = 2)
+  )
+) %>%
+  layout(
+    title=list(text="Customer Distribution by Seating Region", x = 0.5),
+    showlegend = TRUE,
+    margin = list(l = 10, r = 10, t = 70, b = 10)
+  ) %>%
+  config(displayModeBar = FALSE)
+
+overview1
+```
+
+### Monthly Revenue Trend
+
+```{r}
+#| label: overview-monthly-revenue
+#| fig-height: 5
+
+monthly_revenue <- dataset %>%
+  mutate(
+    visit_month = as.Date(format(visit_date, "%Y-%m-01"))
+  ) %>%
+  group_by(visit_month) %>%
+  summarise(
+    total_revenue = sum(total_revenue, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+overview2<-ggplot(
+  monthly_revenue,
+  aes(
+    x = visit_month,
+    y = total_revenue,
+    text = paste(
+      "Month:", format(visit_month, "%B %Y"),
+      "<br>Total Revenue:", dollar(total_revenue)
+    )
+  )
+) +
+  geom_area(fill = "#1b9e77", alpha = 0.25) +
+  geom_line(color = "#1b9e77", linewidth = 1.2) +
+  geom_point(color = "#1b9e77", size = 2.5) +
+  scale_y_continuous(labels = dollar) +
+  labs(
+    title = "Monthly Revenue Performance",
+    x = "Visit Month",
+    y = "Total Revenue"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5)
+  )
+
+ggplotly(overview2, tooltip = "text") %>%
+  layout(
+    margin = list(l = 70, r = 20, t = 70, b = 60)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Age Group Profile
+
+```{r}
+#| label: overview-age-profile
+#| fig-height: 5
+
+age_summary <- dataset %>%
+  group_by(age_group) %>%
+  summarise(
+    customers = n(),
+    average_spend = mean(total_revenue, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+overview3 <- ggplot(
+  age_summary,
+  aes(
+    x = age_group,
+    y = customers,
+    fill = average_spend,
+    text = paste(
+      "Age Group:", age_group,
+      "<br>Customers:", customers,
+      "<br>Average Spend:", dollar(average_spend)
+    )
+  )
+) +
+  geom_col(width = 0.65) +
+  scale_fill_gradient(low = "#dbeafe", high = "#1d4ed8", labels = dollar) +
+  labs(
+    title = "Customer Profile by Age Group",
+    x = "Age Group",
+    y = "Number of Customers",
+    fill = "Avg Spend"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    axis.text.x = element_text(angle = 25, hjust = 1),
+    legend.position = "right"
+  )
+
+ggplotly(overview3, tooltip = "text") %>%
+  layout(
+    margin = list(l = 60, r = 70, t = 70, b = 80)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+# Revenue Analysis
+
+## Row
+
+### Total Revenue by Type
+
+```{r}
+#| label: revenue-by-type
+#| fig-height: 5
+
+revenue_type <- dataset %>%
+  summarise(
+    Ticket = sum(ticket_revenue, na.rm = TRUE),
+    Merchandise = sum(merchandise_revenue, na.rm = TRUE),
+    Drinks = sum(drink_revenue, na.rm = TRUE)
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "revenue_type",
+    values_to = "revenue"
+  ) %>%
+  mutate(
+    percentage = revenue / sum(revenue)
+  )
+
+rev1 <- plot_ly(
+  revenue_type,
+  labels = ~revenue_type,
+  values = ~revenue,
+  type = "pie",
+  textinfo = "label+percent",
+  hoverinfo = "text",
+  text = ~paste(
+    revenue_type,
+    "<br>Revenue:", dollar(revenue),
+    "<br>Share:", percent(percentage, accuracy = 0.1)
+  ),
+  marker = list(
+    colors = brewer.pal(3, "Dark2"),
+    line = list(color = "white", width = 2)
+  )
+) %>%
+  layout(
+    title = list(text = "Total Revenue by Type", x = 0.5),
+    showlegend = TRUE,
+    margin = list(l = 10, r = 10, t = 60, b = 10)
+  ) %>%
+  config(displayModeBar = FALSE)
+
+rev1
+```
+
+### Revenue by Country
+
+```{r}
+#| label: revenue-by-country
+#| fig-height: 5
+
+country_revenue <- dataset %>%
+  group_by(country) %>%
+  summarise(total_revenue = sum(total_revenue, na.rm = TRUE), .groups = "drop") %>%
+  arrange(total_revenue)
+
+rev2 <- ggplot(
+  country_revenue,
+  aes(
+    x = reorder(country, total_revenue),
+    y = total_revenue,
+    fill = country,
+    text = paste(
+      "Country:", country,
+      "<br>Total Revenue:", dollar(total_revenue)
+    )
+  )
+) +
+  geom_col(width = 0.7) +
+  coord_flip() +
+  scale_fill_brewer(palette = "Dark2") +
+  scale_y_continuous(labels = dollar) +
+  labs(
+    title = "Revenue by Country",
+    x = "Country",
+    y = "Total Revenue"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(size = 15, face = "bold", hjust = 0.5),
+    legend.position = "none"
+  )
+
+ggplotly(rev2, tooltip = "text") %>%
+  layout(
+    margin = list(l = 80, r = 20, t = 60, b = 50)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Revenue by Repeat Visits
+
+```{r}
+#| label: revenue-by-repeat-visits
+#| fig-height: 5
+
+repeat_revenue <- dataset %>%
+  group_by(repeat_visit) %>%
+  summarise(total_revenue = sum(total_revenue, na.rm = TRUE), .groups = "drop") %>%
+  mutate(
+    percentage = total_revenue / sum(total_revenue)
+  )
+
+rev3 <- plot_ly(
+  repeat_revenue,
+  labels = ~repeat_visit,
+  values = ~total_revenue,
+  type = "pie",
+  hole = 0.55,
+  textinfo = "label+percent",
+  hoverinfo = "text",
+  text = ~paste(
+    "Repeat Visit:", repeat_visit,
+    "<br>Revenue:", dollar(total_revenue),
+    "<br>Share:", percent(percentage, accuracy = 0.1)
+  ),
+  marker = list(
+    colors = brewer.pal(3, "Dark2")[1:2],
+    line = list(color = "white", width = 2)
+  )
+) %>%
+  layout(
+    title = list(text = "Revenue by Repeat Visits", x = 0.5),
+    showlegend = TRUE,
+    margin = list(l = 10, r = 10, t = 60, b = 10)
+  ) %>%
+  config(displayModeBar = FALSE)
+
+rev3
+```
+
+## Row {height=560}
+
+### Revenue by Age Group & Seating
+
+```{r}
+#| label: revenue-by-age-group-and-seating-region
+#| fig-height: 4.8
+
+age_seating_revenue <- dataset %>%
+  group_by(age_group, seating_region) %>%
+  summarise(total_revenue = sum(total_revenue, na.rm = TRUE), .groups = "drop")
+
+rev4 <- ggplot(
+  age_seating_revenue,
+  aes(
+    x = total_revenue,
+    y = age_group,
+    fill = seating_region,
+    text = paste(
+      "Age Group:", age_group,
+      "<br>Seating Region:", seating_region,
+      "<br>Total Revenue:", dollar(total_revenue)
+    )
+  )
+) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.65) +
+  scale_fill_brewer(palette = "Dark2") +
+  scale_x_continuous(labels = dollar) +
+  labs(
+    title = "Revenue by Age Group & Seating",
+    x = "Total Revenue",
+    y = "Age Group",
+    fill = "Seating Region"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(size = 12, face = "bold", hjust = 0.5),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold"),
+    legend.text = element_text(size = 9)
+  )
+
+ggplotly(rev4, tooltip = "text") %>%
+  layout(
+    legend = list(
+      orientation = "h",
+      x = 0,
+      y = -0.25
+    ),
+    margin = list(l = 90, r = 10, t = 60, b = 95)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Revenue by Country & Seating
+
+```{r}
+#| label: revenue-by-country-and-seating-region
+#| fig-height: 4.8
+
+country_seating_revenue <- dataset %>%
+  group_by(country, seating_region) %>%
+  summarise(total_revenue = sum(total_revenue, na.rm = TRUE), .groups = "drop")
+
+rev5 <- ggplot(
+  country_seating_revenue,
+  aes(
+    x = seating_region,
+    y = country,
+    fill = total_revenue,
+    text = paste(
+      "Country:", country,
+      "<br>Seating Region:", seating_region,
+      "<br>Total Revenue:", dollar(total_revenue)
+    )
+  )
+) +
+  geom_tile(color = "white", linewidth = 1) +
+  scale_fill_gradient(low = "#e3f2fd", high = "#0d47a1", labels = dollar) +
+  labs(
+    title = "Revenue by Country & Seating",
+    x = "Seating Region",
+    y = "Country",
+    fill = "Revenue"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(size = 12, face = "bold", hjust = 0.5),
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    legend.position = "right",
+    legend.title = element_text(face = "bold")
+  )
+
+ggplotly(rev5, tooltip = "text") %>%
+  layout(
+    margin = list(l = 80, r = 70, t = 60, b = 75)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Revenue by Country & Age Group
+
+```{r}
+#| label: revenue-by-country-and-age-group
+#| fig-height: 4.8
+
+country_age_revenue <- dataset %>%
+  group_by(country, age_group) %>%
+  summarise(total_revenue = sum(total_revenue, na.rm = TRUE), .groups = "drop")
+
+rev6 <- ggplot(
+  country_age_revenue,
+  aes(
+    x = total_revenue,
+    y = country,
+    fill = age_group,
+    text = paste(
+      "Country:", country,
+      "<br>Age Group:", age_group,
+      "<br>Total Revenue:", dollar(total_revenue)
+    )
+  )
+) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.65) +
+  scale_fill_brewer(palette = "Dark2") +
+  scale_x_continuous(labels = dollar) +
+  labs(
+    title = "Revenue by Country & Age Group",
+    x = "Total Revenue",
+    y = "Country",
+    fill = "Age Group"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(size = 12, face = "bold", hjust = 0.5),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold"),
+    legend.text = element_text(size = 9)
+  )
+
+ggplotly(rev6, tooltip = "text") %>%
+  layout(
+    legend = list(
+      orientation = "h",
+      x = 0,
+      y = -0.25
+    ),
+    margin = list(l = 80, r = 10, t = 60, b = 95)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+# Customer Analysis
+
+## Row {height=190}
+
+```{r}
+#| title: "Avg Merchandise Spend"
+#| content: valuebox
+#| icon: bag-fill
+#| color: "#F8C8DC"
+
+scales::dollar(mean(dataset$merchandise_spend, na.rm = TRUE))
+```
+
+```{r}
+#| title: "Avg Drink Spend"
+#| content: valuebox
+#| icon: cup-straw
+#| color: "#BFEAF5"
+
+scales::dollar(mean(dataset$drink_spend, na.rm = TRUE))
+```
+
+```{r}
+#| title: "Avg Total Spend"
+#| content: valuebox
+#| icon: cash-stack
+#| color: "#CDEFD8"
+
+scales::dollar(mean(dataset$total_revenue, na.rm = TRUE))
+```
+
+## Row {height=600}
+
+### Customer Count by Age Segment
+
+```{r}
+#| label: customer-count-by-age
+#| fig-height: 5.2
+
+age_count_data <- dataset %>%
+  count(age_category, sort = TRUE)
+
+customer_age <- ggplot(
+  age_count_data,
+  aes(
+    x = reorder(age_category, n),
+    y = n,
+    fill = age_category,
+    text = paste(
+      "Age Segment:", age_category,
+      "<br>Customers:", n
+    )
+  )
+) +
+  geom_col(width = 0.65, color = "white", linewidth = 0.7) +
+  coord_flip() +
+  scale_fill_manual(values = c(
+    "Young Adult" = "#FBCFE8",
+    "Adult" = "#FCA5A5",
+    "Middle-Aged Adult" = "#BBF7D0",
+    "Senior Adult" = "#BAE6FD"
+  )) +
+  labs(
+    title = "Customer Count by Age Segment",
+    x = "Age Segment",
+    y = "Customer Count"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5, color = "#0F172A"),
+    axis.title = element_text(face = "bold", color = "#1E293B"),
+    axis.text = element_text(color = "#475569"),
+    panel.grid.minor = element_blank()
+  )
+
+ggplotly(customer_age, tooltip = "text") %>%
+  layout(
+    margin = list(l = 110, r = 20, t = 65, b = 55)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Loyalty-Based Revenue by Market
+
+```{r}
+#| label: loyalty-revenue-by-market
+#| fig-height: 5.2
+
+country_repeat_data <- dataset %>%
+  group_by(country, repeat_visit) %>%
+  summarise(
+    total_revenue = sum(total_revenue, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+loyalty_revenue <- ggplot(
+  country_repeat_data,
+  aes(
+    x = reorder(country, total_revenue),
+    y = total_revenue,
+    fill = repeat_visit,
+    text = paste(
+      "Country:", country,
+      "<br>Repeat Visit:", repeat_visit,
+      "<br>Total Revenue:", dollar(total_revenue)
+    )
+  )
+) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.65) +
+  coord_flip() +
+  scale_y_continuous(labels = dollar_format()) +
+  scale_fill_manual(values = c("No" = "#FCA5A5", "Yes" = "#99F6E4")) +
+  labs(
+    title = "Loyalty-Based Revenue by Market",
+    x = "Country",
+    y = "Total Revenue",
+    fill = "Repeat Visit"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5, color = "#0F172A"),
+    axis.title = element_text(face = "bold", color = "#1E293B"),
+    axis.text = element_text(color = "#475569"),
+    legend.title = element_text(face = "bold", color = "#0F172A"),
+    panel.grid.minor = element_blank()
+  )
+
+ggplotly(loyalty_revenue, tooltip = "text") %>%
+  layout(
+    legend = list(orientation = "h", x = 0.2, y = -0.22),
+    margin = list(l = 95, r = 20, t = 65, b = 90)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Audience Composition by Gender
+
+```{r}
+#| label: audience-gender-composition
+#| fig-height: 5.2
+
+gender_data <- dataset %>%
+  count(gender) %>%
+  mutate(
+    percentage = n / sum(n)
+  )
+
+gender_chart <- plot_ly(
+  gender_data,
+  labels = ~gender,
+  values = ~n,
+  type = "pie",
+  hole = 0.50,
+  textinfo = "label+percent",
+  hoverinfo = "text",
+  text = ~paste(
+    "Gender:", gender,
+    "<br>Customers:", n,
+    "<br>Share:", percent(percentage, accuracy = 0.1)
+  ),
+  marker = list(
+    colors = c("#DB2777", "#8B5CF6", "#06B6D4"),
+    line = list(color = "#FFFFFF", width = 2)
+  )
+) %>%
+  layout(
+    title = list(text = "Audience Composition by Gender", x = 0.5, font = list(size = 15)),
+    legend = list(orientation = "h", x = 0.15, y = -0.1),
+    margin = list(l = 20, r = 20, t = 65, b = 65),
+    showlegend = TRUE
+  ) %>%
+  config(displayModeBar = FALSE)
+
+gender_chart
+```
+
+## Row {height=600}
+
+### Geographic Audience Reach
+
+```{r}
+#| label: geographic-audience-reach
+#| fig-height: 5.2
+
+country_data <- dataset %>%
+  count(country, sort = TRUE)
+
+country_chart <- ggplot(
+  country_data,
+  aes(
+    x = reorder(country, n),
+    y = n,
+    fill = country,
+    text = paste(
+      "Country:", country,
+      "<br>Customers:", n
+    )
+  )
+) +
+  geom_col(width = 0.65, color = "white", linewidth = 0.7) +
+  coord_flip() +
+  scale_fill_manual(values = c(
+    "Australia" = "#FCA5A5",
+    "France" = "#FDE68A",
+    "Germany" = "#BBF7D0",
+    "Japan" = "#99F6E4",
+    "Sweden" = "#BAE6FD",
+    "UK" = "#DDD6FE",
+    "USA" = "#FBCFE8"
+  )) +
+  labs(
+    title = "Geographic Audience Reach",
+    x = "Country",
+    y = "Customer Count"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5, color = "#0F172A"),
+    axis.title = element_text(face = "bold", color = "#1E293B"),
+    axis.text = element_text(color = "#475569"),
+    panel.grid.minor = element_blank()
+  )
+
+ggplotly(country_chart, tooltip = "text") %>%
+  layout(
+    margin = list(l = 90, r = 20, t = 65, b = 55)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Total Revenue by Age Segment
+
+```{r}
+#| label: total-revenue-by-age-segment
+#| fig-height: 5.2
+
+age_revenue_data <- dataset %>%
+  group_by(age_category) %>%
+  summarise(
+    total_revenue = sum(total_revenue, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+age_revenue <- ggplot(
+  age_revenue_data,
+  aes(
+    x = age_category,
+    y = total_revenue,
+    fill = age_category,
+    text = paste(
+      "Age Segment:", age_category,
+      "<br>Total Revenue:", dollar(total_revenue)
+    )
+  )
+) +
+  geom_col(width = 0.65, color = "white", linewidth = 0.7) +
+  scale_y_continuous(labels = dollar_format()) +
+  scale_fill_manual(values = c(
+    "Young Adult" = "#FCA5A5",
+    "Adult" = "#84CC16",
+    "Middle-Aged Adult" = "#14B8A6",
+    "Senior Adult" = "#C084FC"
+  )) +
+  labs(
+    title = "Total Revenue by Age Segment",
+    x = "Age Segment",
+    y = "Total Revenue"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5, color = "#0F172A"),
+    axis.title = element_text(face = "bold", color = "#1E293B"),
+    axis.text.x = element_text(angle = 25, hjust = 1, color = "#475569"),
+    axis.text.y = element_text(color = "#475569"),
+    panel.grid.minor = element_blank()
+  )
+
+ggplotly(age_revenue, tooltip = "text") %>%
+  layout(
+    margin = list(l = 80, r = 20, t = 65, b = 95)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Seating Preference by Age Segment
+
+```{r}
+#| label: seating-by-age-segment
+#| fig-height: 5.2
+
+age_seating_data <- dataset %>%
+  count(age_category, seating_region)
+
+age_seating_chart <- ggplot(
+  age_seating_data,
+  aes(
+    x = age_category,
+    y = n,
+    fill = seating_region,
+    text = paste(
+      "Age Segment:", age_category,
+      "<br>Seating Region:", seating_region,
+      "<br>Customers:", n
+    )
+  )
+) +
+  geom_col(width = 0.65, color = "white", linewidth = 0.4) +
+  scale_fill_manual(values = c(
+    "Economy" = "#F87171",
+    "High Economy" = "#84CC16",
+    "Premium" = "#14B8A6",
+    "VIP" = "#C084FC"
+  )) +
+  labs(
+    title = "Seating Preference by Age Segment",
+    x = "Age Segment",
+    y = "Customer Count",
+    fill = "Seating Region"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "right",
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5, color = "#0F172A"),
+    axis.title = element_text(face = "bold", color = "#1E293B"),
+    axis.text.x = element_text(angle = 25, hjust = 1, color = "#475569"),
+    axis.text.y = element_text(color = "#475569"),
+    panel.grid.minor = element_blank()
+  )
+
+ggplotly(age_seating_chart, tooltip = "text") %>%
+  layout(
+    margin = list(l = 65, r = 95, t = 65, b = 95)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+
+# Satisfaction Experience
+
+## Row {height=560}
+
+### Recommendation by Repeat Visit
+
+```{r}
+#| label: recommendation-by-repeat-visit
+#| fig-height: 5
+
+recommendation_repeat <- dataset %>%
+  group_by(repeat_visit) %>%
+  summarise(
+    average_recommendation = mean(recommendation_likelihood, na.rm = TRUE),
+    average_satisfaction = mean(satisfaction_score, na.rm = TRUE),
+    customers = n(),
+    .groups = "drop"
+  )
+
+exp1 <- ggplot(
+  recommendation_repeat,
+  aes(
+    x = repeat_visit,
+    y = average_recommendation,
+    fill = repeat_visit,
+    text = paste(
+      "Repeat Visit:", repeat_visit,
+      "<br>Average Recommendation:", round(average_recommendation, 2),
+      "<br>Average Satisfaction:", round(average_satisfaction, 2),
+      "<br>Customers:", customers
+    )
+  )
+) +
+  geom_col(width = 0.55, color = "white", linewidth = 0.8) +
+  geom_text(
+    aes(label = round(average_recommendation, 2)),
+    vjust = -0.4,
+    size = 4,
+    fontface = "bold"
+  ) +
+  scale_fill_manual(values = repeat_colours) +
+  scale_y_continuous(limits = c(0, 10)) +
+  labs(
+    title = "Recommendation by Repeat Visit",
+    x = "Repeat Visit",
+    y = "Average Recommendation Score"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    legend.position = "none",
+    panel.grid.minor = element_blank()
+  )
+
+ggplotly(exp1, tooltip = "text") %>%
+  layout(
+    margin = list(l = 65, r = 20, t = 70, b = 60)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Satisfaction, Recommendation and Spending
+
+```{r}
+#| label: satisfaction-recommendation-spending
+#| fig-height: 5
+
+exp2 <- ggplot(
+  dataset,
+  aes(
+    x = satisfaction_score,
+    y = recommendation_likelihood,
+    size = total_spending,
+    color = repeat_visit,
+    text = paste(
+      "Satisfaction:", satisfaction_score,
+      "<br>Recommendation:", recommendation_likelihood,
+      "<br>Total Spending:", dollar(total_spending),
+      "<br>Repeat Visit:", repeat_visit,
+      "<br>Age:", age
+    )
+  )
+) +
+  geom_point(alpha = 0.68) +
+  scale_color_manual(values = repeat_colours) +
+  scale_size_continuous(range = c(2, 10), labels = dollar) +
+  labs(
+    title = "Satisfaction, Recommendation & Spending",
+    x = "Satisfaction Score",
+    y = "Recommendation Likelihood",
+    color = "Repeat Visit",
+    size = "Total Spending"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    legend.position = "right",
+    panel.grid.minor = element_blank()
+  )
+
+ggplotly(exp2, tooltip = "text") %>%
+  layout(
+    margin = list(l = 65, r = 75, t = 70, b = 60)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+## Row {height=560}
+
+### Satisfaction by Age and Repeat Visit
+
+```{r}
+#| label: satisfaction-age-repeat-visit
+#| fig-height: 5
+
+exp3 <- ggplot(
+  dataset,
+  aes(
+    x = age,
+    y = satisfaction_score,
+    color = repeat_visit,
+    text = paste(
+      "Age:", age,
+      "<br>Satisfaction:", satisfaction_score,
+      "<br>Repeat Visit:", repeat_visit,
+      "<br>Recommendation:", recommendation_likelihood,
+      "<br>Total Spending:", dollar(total_spending)
+    )
+  )
+) +
+  geom_jitter(alpha = 0.65, width = 0.25, height = 0.08, size = 2.4) +
+  geom_smooth(method = "loess", se = FALSE, linewidth = 1) +
+  scale_color_manual(values = repeat_colours) +
+  scale_y_continuous(limits = c(0, 10)) +
+  labs(
+    title = "Satisfaction by Age and Repeat Visit",
+    x = "Age",
+    y = "Satisfaction Score",
+    color = "Repeat Visit"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  )
+
+ggplotly(exp3, tooltip = "text") %>%
+  layout(
+    legend = list(
+      orientation = "h",
+      x = 0.25,
+      y = -0.2
+    ),
+    margin = list(l = 65, r = 20, t = 70, b = 90)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Repeat Visit vs Satisfaction
+
+```{r}
+#| label: repeat-visit-vs-satisfaction
+#| fig-height: 5
+
+exp4 <- plot_ly(
+  dataset,
+  x = ~repeat_visit,
+  y = ~satisfaction_score,
+  color = ~repeat_visit,
+  colors = repeat_colours,
+  type = "box",
+  boxpoints = FALSE,
+  line = list(width = 1.5),
+  hoverinfo = "y"
+) %>%
+  layout(
+    title = list(text = "Repeat Visit vs Satisfaction", x = 0.5),
+    xaxis = list(title = "Repeat Visit"),
+    yaxis = list(title = "Satisfaction Score", range = c(0, 10)),
+    showlegend = FALSE,
+    margin = list(l = 65, r = 20, t = 70, b = 60)
+  ) %>%
+  config(displayModeBar = FALSE)
+
+exp4
+```
+
+## Row {height=560}
+
+### Satisfaction Gap by Age Group
+
+```{r}
+#| label: experience-by-age-group
+#| fig-height: 5
+
+experience_age <- dataset %>%
+  group_by(age_group, repeat_visit) %>%
+  summarise(
+    average_satisfaction = mean(satisfaction_score, na.rm = TRUE),
+    average_recommendation = mean(recommendation_likelihood, na.rm = TRUE),
+    customers = n(),
+    .groups = "drop"
+  )
+
+experience_wide <- experience_age %>%
+  select(age_group, repeat_visit, average_satisfaction) %>%
+  pivot_wider(
+    names_from = repeat_visit,
+    values_from = average_satisfaction
+  )
+
+exp5 <- ggplot(experience_wide) +
+  geom_segment(
+    aes(
+      x = No,
+      xend = Yes,
+      y = age_group,
+      yend = age_group,
+      text = paste(
+        "Age Group:", age_group,
+        "<br>No Repeat Visit Avg Satisfaction:", round(No, 2),
+        "<br>Repeat Visit Avg Satisfaction:", round(Yes, 2)
+      )
+    ),
+    color = "grey70",
+    linewidth = 2
+  ) +
+  geom_point(
+    aes(
+      x = No,
+      y = age_group,
+      text = paste(
+        "Age Group:", age_group,
+        "<br>Repeat Visit: No",
+        "<br>Average Satisfaction:", round(No, 2)
+      )
+    ),
+    color = "#1B9E77",
+    size = 5
+  ) +
+  geom_point(
+    aes(
+      x = Yes,
+      y = age_group,
+      text = paste(
+        "Age Group:", age_group,
+        "<br>Repeat Visit: Yes",
+        "<br>Average Satisfaction:", round(Yes, 2)
+      )
+    ),
+    color = "#D95F02",
+    size = 5
+  ) +
+  scale_x_continuous(limits = c(7.5, 8.4)) +
+  labs(
+    title = "Satisfaction Gap by Age Group",
+    x = "Average Satisfaction Score",
+    y = "Age Group"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    panel.grid.minor = element_blank()
+  )
+
+ggplotly(exp5, tooltip = "text") %>%
+  layout(
+    margin = list(l = 110, r = 30, t = 70, b = 60),
+    annotations = list(
+      list(
+        x = 7.58,
+        y = 1.08,
+        text = "No Repeat",
+        showarrow = FALSE,
+        font = list(color = "#1B9E77", size = 12)
+      ),
+      list(
+        x = 8.32,
+        y = 1.08,
+        text = "Repeat",
+        showarrow = FALSE,
+        font = list(color = "#D95F02", size = 12)
+      )
+    )
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+### Satisfaction and Recommendation Heatmap
+
+```{r}
+#| label: satisfaction-recommendation-heatmap
+#| fig-height: 5
+
+experience_heatmap <- dataset %>%
+  mutate(
+    satisfaction_band = case_when(
+      satisfaction_score < 5 ~ "Low Satisfaction",
+      satisfaction_score >= 5 & satisfaction_score < 8 ~ "Moderate Satisfaction",
+      satisfaction_score >= 8 ~ "High Satisfaction"
+    ),
+    recommendation_band = case_when(
+      recommendation_likelihood < 5 ~ "Low Recommendation",
+      recommendation_likelihood >= 5 & recommendation_likelihood < 8 ~ "Moderate Recommendation",
+      recommendation_likelihood >= 8 ~ "High Recommendation"
+    )
+  ) %>%
+  group_by(satisfaction_band, recommendation_band) %>%
+  summarise(
+    customers = n(),
+    average_spending = mean(total_spending, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+experience_heatmap$satisfaction_band <- factor(
+  experience_heatmap$satisfaction_band,
+  levels = c("Low Satisfaction", "Moderate Satisfaction", "High Satisfaction")
+)
+
+experience_heatmap$recommendation_band <- factor(
+  experience_heatmap$recommendation_band,
+  levels = c("Low Recommendation", "Moderate Recommendation", "High Recommendation")
+)
+
+exp6 <- ggplot(
+  experience_heatmap,
+  aes(
+    x = recommendation_band,
+    y = satisfaction_band,
+    fill = average_spending,
+    text = paste(
+      "Satisfaction Band:", satisfaction_band,
+      "<br>Recommendation Band:", recommendation_band,
+      "<br>Customers:", customers,
+      "<br>Average Spending:", dollar(average_spending)
+    )
+  )
+) +
+  geom_tile(color = "white", linewidth = 1.1) +
+  geom_text(aes(label = customers), size = 4, color = "#334155", fontface = "bold") +
+  scale_fill_gradient(low = "#fff3e0", high = "#e65100", labels = dollar) +
+  labs(
+    title = "Satisfaction and Recommendation Heatmap",
+    x = "Recommendation Band",
+    y = "Satisfaction Band",
+    fill = "Avg Spending"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    axis.text.x = element_text(angle = 25, hjust = 1),
+    panel.grid = element_blank()
+  )
+
+ggplotly(exp6, tooltip = "text") %>%
+  layout(
+    margin = list(l = 120, r = 80, t = 70, b = 90)
+  ) %>%
+  config(displayModeBar = FALSE)
+```
+
+# Time-Based Analysis
+```{r}
+#| label: setup-df
+df <-dataset |>
+  mutate(Month = factor(Month, levels = c("January","February","March","April",
+                                          "May","June","July","August","September",
+                                          "October","November","December"), ordered = TRUE))
+```
+## Row {height=50%}
+```{r}
+#| label: ticket-by-month
+#| title: "Total Tickets by Month"
+#| dependson: "setup-df"
+ticket_month <- df |>
+  group_by(Month) |>
+  summarise(total_tickets = sum(num_tickets), .groups = "drop")
+
+
+T1 <- ggplot(ticket_month, aes(x = Month, y = total_tickets, fill = Month)) + 
+  geom_bar(stat = "identity") +
+  scale_fill_viridis_d(option = "cividis",direction = 1) +
+  labs(title = "Total Tickets by Month",
+       x = "Month",
+       y = "Ticket Count") +
+  theme_minimal() +
+  theme(legend.position = "none")
+ggplotly(T1)
+```
+
+```{r}
+#| label: Revenue-by-month
+#| title: Revenue by Month
+
+revenue_month <- df |>
+  group_by(Month) |>
+  summarise(Revenue = sum(TotalRevenue, na.rm = TRUE), .groups = "drop")
+
+T2 <- ggplot(revenue_month, aes(x = Month, y = Revenue, fill = Month,text = paste("Month:", Month,"<br>Revenue:", scales::comma(Revenue)))) +
+  geom_col() +
+  scale_fill_viridis_d(option = "cividis", direction = 1) +
+  scale_y_continuous(labels = scales::comma) +
+  labs(title = "Revenue by Month",
+       x = "Month",
+       y = "Total Revenue") +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+ggplotly(T2, tooltip = "text")
+```
+
+
+```{r}
+#| label: country-by-month
+#| title: "Number of Tickets sold by Country and Month"
+# Country by month
+T3 <- df |>
+  group_by(Month, country) |>
+  summarise(count = n(), .groups = "drop") |>
+  ggplot(aes(x = Month, y = count, fill = country)) +
+  geom_col(position = "dodge") +
+  scale_fill_viridis_d(option = "set3") +
+  theme_minimal()
+
+ggplotly(T3)
+```
+
+## Row 
+```{r}
+#| label: repeat-visit-by-month
+#| title: "Repeat Visit Status by Month"
+T4 <- df |>
+  group_by(Month, repeat_visit) |>
+  summarise(count = n(), .groups = "drop") |>
+  arrange(Month, repeat_visit) |>
+  ggplot(aes(x = Month, y = count, fill = repeat_visit, text = count)) +
+  theme_minimal() +
+  geom_col()
+
+ggplotly(T4)
+```
+```{r}
+#| label: age-group-by-month
+#| title: "Age Group Distribution by Month"
+# Age group by month
+T5 <- df |>
+  group_by(Month, age_category) |>
+  summarise(count = n(), .groups = "drop") |>
+  arrange(Month, age_category) |>
+  ggplot(aes(x = Month, y = count, fill = age_category, text = count)) +
+  theme_minimal() +
+  geom_col()
+
+ggplotly(T5)
+```
+```{r}
+#| label: repeat-customers-satisfaction
+#| title: "Repeat Customers & Avg Satisfaction by Month"
+#| dependson: "setup-df"
+
+monthly_summary <- df |>
+  group_by(Month) |>
+  summarise(
+    repeat_customers = sum(repeat_visit == "Yes"),
+    avg_satisfaction  = round(mean(satisfaction_score, na.rm = TRUE), 2),
+    .groups = "drop"
+  )
+
+plot_ly(data = monthly_summary, x = ~Month) |>
+  add_trace(y = ~repeat_customers, name = "Repeat Customers",
+            type = "bar", yaxis = "y1") |>
+  add_trace(y = ~avg_satisfaction, name = "Avg Satisfaction",
+            type = "scatter", mode = "lines+markers", yaxis = "y2") |>
+  layout(
+    xaxis  = list(title = "Month"),
+    yaxis  = list(title = "Repeat Customers", side = "left"),
+    yaxis2 = list(title = "Avg Satisfaction Score", side = "right",overlaying = "y", range = c(0, 10)),
+    legend = list(x = 0.01, y = 0.99)
+  )
+```
+
+# About
+
+## Row {height=520}
+
+### Project Background
+
+```{r}
+#| output: asis
+
+div(
+  style = "
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 28px;
+    height: 430px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.08);
+    border-left: 7px solid #2563eb;
+  ",
+  
+  h3("Customer Revenue and Experience Analytics",
+     style = "font-weight: 700; color: #1e293b; margin-bottom: 18px;"),
+  
+  p("This dashboard was created to help venue management understand customer revenue, customer behaviour, and customer experience using the audience dataset.",
+    style = "font-size: 16px; line-height: 1.6; color: #334155;"),
+  
+  p("The main purpose of the dashboard is to identify which customer groups generate the most revenue, which seating regions perform well, whether repeat visitors behave differently, and how satisfaction and recommendation scores vary across different customer segments.",
+    style = "font-size: 16px; line-height: 1.6; color: #334155;"),
+  
+  p("The dashboard is designed to support better decision-making by presenting the data in a clear, visual, and interactive way.",
+    style = "font-size: 16px; line-height: 1.6; color: #334155;")
+)
+```
+
+### Dashboard Areas
+
+```{r}
+#| output: asis
+
+div(
+  style = "
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 28px;
+    height: 430px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.08);
+    border-left: 7px solid #0f766e;
+  ",
+  
+  h3("Dashboard Sections",
+     style = "font-weight: 700; color: #1e293b; margin-bottom: 18px;"),
+  
+  tags$ul(
+    style = "font-size: 16px; line-height: 1.8; color: #334155;",
+    tags$li(strong("Overview: "), "summarises key KPIs such as total revenue, repeat visit rate, average satisfaction, and average spending."),
+    tags$li(strong("Revenue Analysis: "), "explores revenue by type, country, seating region, age group, and repeat visit status."),
+    tags$li(strong("Customer Analysis: "), "examines customer distribution, demographics, and purchasing behaviour."),
+    tags$li(strong("Satisfaction Experience: "), "analyses satisfaction scores, recommendation likelihood, spending, and repeat visitor patterns."),
+    tags$li(strong("Time-Based Analysis: "), "shows how revenue and visit behaviour change over time.")
+  )
+)
+```
+
+## Row {height=500}
+
+### Dataset Information
+
+```{r}
+#| output: asis
+
+div(
+  style = "
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 28px;
+    height: 410px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.08);
+    border-left: 7px solid #f59e0b;
+  ",
+  
+  h3("Dataset Used",
+     style = "font-weight: 700; color: #1e293b; margin-bottom: 18px;"),
+  
+  p("The dashboard uses a customer-level dataset from a live entertainment venue. Each row represents a customer visit or transaction.",
+    style = "font-size: 16px; line-height: 1.6; color: #334155;"),
+  
+  tags$ul(
+    style = "font-size: 16px; line-height: 1.8; color: #334155;",
+    tags$li("Customer details: Customer ID, age, gender, and country"),
+    tags$li("Visit details: visit date and seating region"),
+    tags$li("Revenue details: ticket price, number of tickets, merchandise spend, and drink spend"),
+    tags$li("Experience details: satisfaction score and recommendation likelihood"),
+    tags$li("Behaviour details: repeat visit status")
+  )
+)
+```
+
+### Team Information
+
+```{r}
+#| output: asis
+
+div(
+  style = "
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 28px;
+    height: 410px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.08);
+    border-left: 7px solid #7c3aed;
+    text-align: center;
+  ",
+  
+  h3("Team Data Miners",
+     style = "font-weight: 700; color: #1e293b; margin-bottom: 10px;"),
+  
+  h4("University of Moratuwa",
+     style = "font-weight: 500; color: #475569; margin-bottom: 28px;"),
+  
+  h4("Team Members",
+     style = "font-weight: 700; color: #1e293b; margin-bottom: 18px;"),
+  
+  p("Mihin Wanniarachchi", style = "font-size: 17px; color: #334155; margin: 8px;"),
+  p("Nisira Koswatta", style = "font-size: 17px; color: #334155; margin: 8px;"),
+  p("Shehara Punchihewa", style = "font-size: 17px; color: #334155; margin: 8px;"),
+  p("Supuli Obeysekera", style = "font-size: 17px; color: #334155; margin: 8px;")
+)
+```
